@@ -12,7 +12,7 @@ const KEY='quaderno-italiano-v1';
 let S;
 try{ S = JSON.parse(localStorage.getItem(KEY)||'{}'); }catch(e){ S = {}; }
 function ensureDefaults(){
-  ['lesson','ex','read','write','tab','gen','corr','days','err','errDel','voc','tests','cult','spk','myvoc','log','orale','wpm','asc','story','planChk','revDays','schedaDays','planToast','lexSeen','books','mem','memDone','memDays','misto','ricordi','diario','frasi','frasiHide','ankiDays','seen','trc'].forEach(k=>{ if(!S[k]||typeof S[k]!=='object') S[k]={}; });
+  ['lesson','ex','read','write','tab','gen','corr','days','err','errDel','voc','tests','cult','spk','myvoc','log','orale','wpm','asc','story','planChk','revDays','schedaDays','planToast','lexSeen','books','mem','memDone','memDays','misto','ricordi','diario','frasi','frasiHide','ankiDays','seen','trc','myvocDel'].forEach(k=>{ if(!S[k]||typeof S[k]!=='object') S[k]={}; });
   S.verbi=S.verbi||{ok:0,tot:0,best:0}; S.falsi=S.falsi||{best:0};
   S.lab=S.lab||{trad:{ok:0,tot:0},trasf:{ok:0,tot:0},ord:{ok:0,tot:0}};
   S.goal=S.goal||30; S.mastered=S.mastered||0;
@@ -1579,6 +1579,7 @@ function mergeState(a,b){
   r.write=Object.assign({},O.write||{},r.write||{});
   Object.keys(O.write||{}).forEach(k=>{ if(O.write[k]&&O.write[k].done&&r.write[k]) r.write[k].done=true; });
   r.days=Object.assign({},O.days||{}); Object.entries(n.days||{}).forEach(([k,v])=>{ r.days[k]=Math.max(v,r.days[k]||0); });
+  r.myvocDel=Object.assign({},O.myvocDel||{}); Object.entries(n.myvocDel||{}).forEach(([k,v])=>{ r.myvocDel[k]=Math.max(v,r.myvocDel[k]||0); }); Object.keys(r.myvocDel).forEach(k=>{ delete r.myvoc[k]; });
   r.errDel=Object.assign({},O.errDel||{}); Object.entries(n.errDel||{}).forEach(([k,v])=>{ r.errDel[k]=Math.max(v,r.errDel[k]||0); });
   r.err=Object.assign({},O.err||{}); Object.entries(n.err||{}).forEach(([k,v])=>{ if(!r.err[k]||v.u>=r.err[k].u) r.err[k]=v; });
   Object.keys(r.err).forEach(k=>{ if(r.errDel[k]&&r.err[k].u<=r.errDel[k]) delete r.err[k]; });
@@ -2110,6 +2111,41 @@ function ankiRun(card,fb){
   };
   show(); card.scrollIntoView({block:'start',behavior:'smooth'});
 }
+/* parole doppie: stessa parola (senza accenti, maiuscole, articolo) e stesso genere */
+const MV_M=['il','lo','i','gli','un','uno'], MV_F=['la','le','una',"un'"];
+function mvParts(it){
+  let t=String(it).toLowerCase().replace(/[’`´‘]/g,"'").normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\(.*?\)/g,' ').replace(/[.!?,;:»«"…]/g,' ').replace(/\s+/g,' ').trim();
+  let g='';
+  const m=t.match(/^(il|lo|la|i|gli|le|uno|una|un|l'|un')\s*(?=\S)/);
+  if(m&&(m[1].endsWith("'")||t.length>m[0].length)){ const a=m[1]; g=MV_M.includes(a)?'m':MV_F.includes(a)?'f':''; if(a==="un'") g='f'; t=t.slice(m[0].length).trim(); }
+  return {c:t.replace(/'/g,''),g};
+}
+function mvSame(a,b){ const x=mvParts(a), y=mvParts(b); return !!x.c&&x.c===y.c&&(!x.g||!y.g||x.g===y.g); }
+function mvFind(it,skip){ return Object.keys(S.myvoc).find(k=>k!==skip&&mvSame(S.myvoc[k].it,it)); }
+const mvPtList=pt=>String(pt||'').split(/\s*[,;/]\s*/).map(x=>x.trim()).filter(Boolean);
+const mvPtKey=x=>strip(x).replace(/\(.*?\)/g,' ').replace(/^(o|a|os|as|um|uma|el|la|los|las)\s+/,'').replace(/\s+/g,' ').trim();
+function mvAddPt(w,pt){ const have=mvPtList(w.pt).map(mvPtKey); const add=mvPtList(pt).filter(x=>!have.includes(mvPtKey(x))); if(add.length) w.pt=[w.pt].concat(add).filter(Boolean).join(', '); return add.length>0; }
+const mvReps=s=>s?(s.reps||0)*1000+(s.ivl||0):-1;
+function mvMerge(keep,other){
+  const w=S.myvoc[keep], o=S.myvoc[other]; if(!w||!o) return;
+  mvAddPt(w,o.pt);
+  if(!w.ex&&o.ex) w.ex=o.ex;
+  const ART=/^(il|lo|la|i|gli|le|uno|una|un|l'|un')\s*/i;
+  if(o.v&&!w.v){ w.it=ART.test(o.it)||!ART.test(w.it)?o.it:w.it.match(ART)[0].trim()+(w.it.match(ART)[0].endsWith("'")?'':' ')+o.it; w.v=true; delete w.sug; }
+  else if((o.v||!w.v)&&!ART.test(w.it)&&ART.test(o.it)) w.it=o.it;
+  ['srs','srsR'].forEach(f=>{ if(mvReps(o[f])>mvReps(w[f])) w[f]=o[f]; });
+  w.d=Math.min(w.d||Date.now(),o.d||Date.now());
+  if(S.err['my-'+other]&&!S.err['my-'+keep]){ S.err['my-'+keep]=S.err['my-'+other]; }
+  removeErr('my-'+other);
+  delete S.myvoc[other]; S.myvocDel[other]=Date.now();
+}
+function mvDupGroups(){
+  const ids=Object.keys(S.myvoc).sort((a,b)=>(S.myvoc[a].d||0)-(S.myvoc[b].d||0)), groups=[];
+  ids.forEach(k=>{ const g=groups.find(gr=>mvSame(S.myvoc[gr[0]].it,S.myvoc[k].it)); if(g) g.push(k); else groups.push([k]); });
+  return groups.filter(g=>g.length>1);
+}
+function mvInLessico(it){ for(const t of LESSICO){ const w=t.w.find(x=>mvSame(x[0],it)); if(w) return t.t; } return ''; }
+let mvNote=null;
 function myWords(fb){
   const ids=Object.keys(S.myvoc).sort((a,b)=>(S.myvoc[b].d||0)-(S.myvoc[a].d||0));
   fb.innerHTML=`<section class="card"><div class="card-h"><div><span class="lab">Aggiungi</span><h3>Una parola nuova</h3></div><span class="note">${ids.length} parole</span></div>
@@ -2117,6 +2153,7 @@ function myWords(fb){
     <p class="note" id="mvmsg">Ogni parola nuova viene controllata (ortografia, articolo e traduzione) prima di entrare nel ripasso.</p></section>
    ${(()=>{ const sg=ids.filter(k=>S.myvoc[k].sug); return sg.length?`<section class="card mvsug"><div class="card-h"><div><span class="lab">Da controllare</span><h3>Forse volevi scrivere…</h3></div></div><ul class="errlist">${sg.map(k=>{ const w=S.myvoc[k], x=w.sug; return `<li><div><div class="el-t"><del>${esc(w.it)}</del> → <b>${esc(x.it)}</b> · ${esc(x.pt)}</div>${x.nota?`<div class="note">${esc(x.nota)}</div>`:''}${x.ex?`<div class="note"><i>${esc(x.ex)}</i></div>`:''}</div><div class="btnrow"><button class="btn primary" type="button" data-fix="${k}">Correggi</button><button class="btn ghost" type="button" data-keep="${k}">Va bene così</button></div></li>`; }).join('')}</ul></section>`:''; })()}
    ${(()=>{ const un=ids.filter(k=>!S.myvoc[k].v&&!S.myvoc[k].sug); return un.length?`<div class="btnrow" style="margin-bottom:12px"><button class="btn" type="button" id="mvcheck">Controlla le parole non verificate (${un.length})</button></div>`:''; })()}
+   ${(()=>{ const dg=mvDupGroups(), n=dg.reduce((a,g)=>a+g.length-1,0); return n?`<div class="callout mvdupbox"><span>Há ${n} ${n===1?'palavra repetida':'palavras repetidas'} na lista (${dg.map(g=>esc(S.myvoc[g[0]].it)).slice(0,6).join(', ')}${dg.length>6?'…':''}).</span> <button class="btn" type="button" id="mvdupbtn">Juntar repetidas (${n})</button></div>`:''; })()}
    ${ids.length?`<section class="card ankihead"><div class="card-h"><div><span class="lab">Metodo Anki</span><h3>Ripasso delle mie parole</h3></div><span class="ankicnt" title="nuove · da rivedere"><b class="cn">${ankiNew().length}</b> <b class="cg">${ankiDue().length}</b></span></div>
      <p class="note">Ogni parola ha due carte: <b>italiano → português</b> (la riconosci) e <b>português → italiano</b> (la produci). Guarda la carta, prova a ricordare (o scrivi), gira e valuta tu: <b>Di nuovo</b> la ripete subito, <b>Difficile</b> torna presto, <b>Bene</b> e <b>Facile</b> la allontanano di giorni, settimane e mesi. Ogni giorno: le parole in scadenza e ${ankiCfg().nuove} nuove al massimo.</p>
      <div class="btnrow"><button class="btn primary" id="ankigo" type="button">${ankiDue().length||ankiNew().length?`Ripassa oggi (${ankiDue().length+ankiNew().length})`:'Niente da ripassare oggi ✓'}</button><button class="btn" id="mvrev" type="button">Allenamento scritto</button></div>
@@ -2126,11 +2163,20 @@ function myWords(fb){
    <section class="card" id="ankicard" hidden tabindex="-1"></section>
    <div class="btnrow" style="margin-bottom:12px"><input id="mvq" class="vsel" placeholder="Cerca…" autocomplete="off"></div><section class="card" id="mvcard" hidden></section>
    <div class="tw"><table class="tbl lextbl" id="mvtbl">${ids.map(k=>{ const w=S.myvoc[k]; return `<tr data-k="${k}"><td>${canSpeak?`<button class="btn ghost play" type="button" data-say="${k}">▶</button>`:''}<b>${esc(w.it)}</b> ${w.v?'<span class="vok" title="Verificata">✓</span>':w.sug?'<span class="vno" title="Da controllare">?</span>':''} <span class="duelab ${w.srs&&w.srs.due<=dayKey()?'today':''}">${dueLab(w)}</span></td><td class="pt">${esc(w.pt)}</td><td><i>${esc(w.ex||'')}</i></td><td class="note">${esc(w.src||'')}</td><td><button class="btn ghost" type="button" data-del="${k}">Rimuovi</button></td></tr>`; }).join('')}</table></div>`:'<p class="note">Ancora nessuna parola. Aggiungi le parole che incontri nel corso, nei video o nel tuo libro: poi le ripassi qui e, se le sbagli, tornano nel quaderno degli errori.</p>'}`;
-  $('#mvf').onsubmit=e=>{ e.preventDefault(); const it=$('#mv-it').value.trim(), pt=$('#mv-pt').value.trim(); if(!it||!pt) return; const k='w'+Date.now().toString(36); S.myvoc[k]={it,pt,ex:$('#mv-ex').value.trim(),src:$('#mv-src').value,d:Date.now(),v:false}; tick(); save(); myWords(fb); setTimeout(()=>$('#mv-it')&&$('#mv-it').focus(),0); checkWords([k],fb); };
+  $('#mvf').onsubmit=e=>{ e.preventDefault(); const it=$('#mv-it').value.trim(), pt=$('#mv-pt').value.trim(), ex=$('#mv-ex').value.trim(); if(!it||!pt) return;
+    const lx=mvInLessico(it), dup=mvFind(it);
+    if(dup){ const w=S.myvoc[dup], np=mvAddPt(w,pt), ne=!w.ex&&ex; if(ne) w.ex=ex; save();
+      mvNote={k:dup,html:`<b>«${esc(w.it)}» já estava na sua lista</b> — não criei outra carta${np?`; juntei o novo significado: <i>${esc(w.pt)}</i>`:''}${ne?'; acrescentei o exemplo':''}${!np&&!ne?' e nada mudou':''}. O progresso no Anki continua igual.`};
+      myWords(fb); setTimeout(()=>$('#mv-it')&&$('#mv-it').focus(),0); return; }
+    const k='w'+Date.now().toString(36); S.myvoc[k]={it,pt,ex,src:$('#mv-src').value,d:Date.now(),v:false};
+    if(lx) mvNote={k,html:`Adicionada. Esta palavra também está no <a href="#lessico">Lessico tematico</a> (tema «${esc(lx)}»).`};
+    tick(); save(); myWords(fb); setTimeout(()=>$('#mv-it')&&$('#mv-it').focus(),0); checkWords([k],fb); };
+  if(mvNote){ const m=$('#mvmsg'); if(m){ m.innerHTML=mvNote.html; m.classList.add('mvdup'); } const tr=fb.querySelector(`#mvtbl tr[data-k="${mvNote.k}"]`); if(tr) tr.classList.add('mvhit'); mvNote=null; }
+  const dj=$('#mvdupbtn'); if(dj) dj.onclick=()=>{ let n=0; mvDupGroups().forEach(g=>{ const keep=g.slice().sort((a,b)=>Math.max(mvReps(S.myvoc[b].srs),mvReps(S.myvoc[b].srsR))-Math.max(mvReps(S.myvoc[a].srs),mvReps(S.myvoc[a].srsR)))[0]; g.filter(k=>k!==keep).forEach(k=>{ mvMerge(keep,k); n++; }); }); save(); mvNote={k:'',html:`<b>Pronto:</b> juntei ${n} ${n===1?'palavra repetida':'palavras repetidas'}. Os significados foram somados e ficou o progresso do Anki mais avançado.`}; myWords(fb); };
   fb.querySelectorAll('[data-fix]').forEach(b=>b.onclick=()=>{ const w=S.myvoc[b.dataset.fix]; if(!w||!w.sug) return; w.it=w.sug.it; w.pt=w.sug.pt; if(w.sug.ex) w.ex=w.sug.ex; w.v=true; delete w.sug; save(); myWords(fb); });
   fb.querySelectorAll('[data-keep]').forEach(b=>b.onclick=()=>{ const w=S.myvoc[b.dataset.keep]; if(!w) return; w.v=true; delete w.sug; save(); myWords(fb); });
   const mc=$('#mvcheck'); if(mc) mc.onclick=()=>checkWords(ids.filter(k=>!S.myvoc[k].v&&!S.myvoc[k].sug).slice(0,40),fb);
-  fb.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{ const k=b.dataset.del; delete S.myvoc[k]; removeErr('my-'+k); save(); myWords(fb); });
+  fb.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{ const k=b.dataset.del; delete S.myvoc[k]; S.myvocDel[k]=Date.now(); removeErr('my-'+k); save(); myWords(fb); });
   fb.querySelectorAll('[data-say]').forEach(b=>b.onclick=()=>speakSeq([{text:S.myvoc[b.dataset.say].it}]));
   const ag=$('#ankigo'); if(ag) ag.onclick=()=>ankiRun($('#ankicard'),fb);
   fb.querySelectorAll('[data-an]').forEach(b=>b.onclick=()=>{ S.ankiCfg=Object.assign(ankiCfg(),{nuove:+b.dataset.an}); save(); myWords(fb); });
